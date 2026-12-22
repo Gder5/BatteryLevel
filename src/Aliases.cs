@@ -44,7 +44,7 @@ namespace BatteryLevel
                 if (key.EndsWith(suffix, StringComparison.OrdinalIgnoreCase)) Remove(key);
         }
 
-        /// <summary>套用别名，并按名称排序（本机电池固定在第一行）。</summary>
+        /// <summary>套用别名并排序：本机电池固定在第一行，需要充电的排在前面，其余按名称。</summary>
         public static void Apply(List<DeviceBattery> list)
         {
             Dictionary<string, string> all = ReadAll();
@@ -60,6 +60,7 @@ namespace BatteryLevel
             {
                 if (a.IsSystem != b.IsSystem) return a.IsSystem ? -1 : 1;
                 if (a.HasBattery != b.HasBattery) return a.HasBattery ? -1 : 1;
+                if (a.IsLow != b.IsLow) return a.IsLow ? -1 : 1;
                 return string.Compare(a.Name, b.Name, StringComparison.CurrentCultureIgnoreCase);
             });
         }
@@ -126,6 +127,17 @@ namespace BatteryLevel
             {
                 using (var k = Registry.CurrentUser.CreateSubKey(KeyPath))
                     k.SetValue(KeyOf(d), d.Name ?? "");
+            }
+            catch { }
+        }
+
+        /// <summary>撤销删除。</summary>
+        public static void Unhide(DeviceBattery d)
+        {
+            try
+            {
+                using (var k = Registry.CurrentUser.OpenSubKey(KeyPath, true))
+                    if (k != null) k.DeleteValue(KeyOf(d), false);
             }
             catch { }
         }

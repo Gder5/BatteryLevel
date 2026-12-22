@@ -90,14 +90,18 @@ namespace BatteryLevel
         readonly NotifyIcon tray;
         readonly PopupForm popup;
         readonly System.Windows.Forms.Timer timer, debounce;
-        readonly ToolStripMenuItem autoStartItem;
+        readonly ContextMenuStrip settingsMenu;
         readonly HashSet<string> lowNotified = new HashSet<string>();
+        readonly Dictionary<string, int> lastLevel = new Dictionary<string, int>();   // 上一次的电量，用来判断“刚充满”
+        string balloonId;            // 最近一次提醒的设备，点击提醒时在面板里展开它
         List<DeviceBattery> last = new List<DeviceBattery>();
         Icon currentIcon;
-        bool refreshing, pending, rescanPending, showOnFirst;
+        bool refreshing, pending, rescanPending, showOnFirst, first = true;
 
         public TrayApp(bool showPanel)
         {
+            Settings.Load();
+            History.Load(History.Unix(DateTime.Now));
             showOnFirst = showPanel;
             popup = new PopupForm();
             var unused = popup.Handle;   // 创建句柄，以便接收设备变更广播
@@ -107,7 +111,14 @@ namespace BatteryLevel
             popup.DeviceRenamed += delegate
             {
                 Aliases.Apply(last);    // last 与面板持有的是同一个列表
-                popup.Invalidate();
+                popup.Relayout();
+                UpdateTray();
+            };
+            popup.DeviceRestored += delegate (DeviceBattery d)
+            {
+                if (!last.Exists(x => x.Id == d.Id)) last.Add(d);
+                Aliases.Apply(last);
+                popup.Relayout();
                 UpdateTray();
             };
             popup.DeviceRemoved += delegate
@@ -117,16 +128,19 @@ namespace BatteryLevel
                 UpdateTray();
             };
             popup.RescanRequested += delegate { Refresh(true); };
+            popup.SettingsRequested += delegate (Point p) { settingsMenu.Show(p, ToolStripDropDownDirection.AboveLeft); };
 
             var menu = new ContextMenuStrip();
-            menu.Items.Add("打开面板", null, delegate { ShowPanel(); });
-            menu.Items.Add("立即刷新", null, delegate { Refresh(); });
-            menu.Items.Add("重新获取设备", null, delegate { Refresh(true); });
-            autoStartItem = new ToolStripMenuItem("开机自启动", null, delegate { ToggleAutoStart(); });
-            autoStartItem.Checked = IsAutoStart();
-            menu.Items.Add(autoStartItem);
-            menu.Items.Add(new ToolStripSeparator());
-            menu.Items.Add("退出", null, delegate { ExitThread(); });
+            menu.Opening += delegate (object s, System.ComponentModel.CancelEventArgs e) { BuildTrayMenu(menu.Items); e.Cancel = false; };
+            settingsMenu = new ContextMenuStrip();
+            settingsMenu.Opening += delegate (object s, System.ComponentModel.CancelEventArgs e)
+            {
+                settingsMenu.Items.Clear();
+                AddSettings(settingsMenu.Items);
+                e.Cancel = false;
+            };
+            BuildTrayMenu(menu.Items);
+            AddSettings(settingsMenu.Items);      // 先填一次，弹出时才能按实际大小定位
 
             tray = new NotifyIcon();
             tray.ContextMenuStrip = menu;
@@ -134,6 +148,7 @@ namespace BatteryLevel
             SetTrayIcon(-1);
             tray.Visible = true;
             tray.MouseClick += OnTrayClick;
+            tray.BalloonTipClicked += delegate { popup.ShowPanel(last.Find(d => d.Id == balloonId), false); };
 
             timer = new System.Windows.Forms.Timer();
             timer.Interval = RefreshIntervalMs;
@@ -146,6 +161,7 @@ namespace BatteryLevel
 
             SystemEvents.UserPreferenceChanged += OnPreferenceChanged;
             SystemEvents.PowerModeChanged += OnPowerChanged;
+            SystemEvents.SessionEnding += OnSessionEnding;
             PassiveHid.Changed += OnPassiveChanged;
             Vendors.RetryDue += OnPassiveChanged;
 
@@ -155,9 +171,71 @@ namespace BatteryLevel
         void OnTrayClick(object sender, MouseEventArgs e)
         {
             if (e.Button != MouseButtons.Left) return;
-            if (popup.Visible) return;   // 点击托盘会先让面板失焦隐藏
+            if (popup.Visible)           // 未固定的面板在点击托盘时已因失焦而收起；固定的面板在这里收起
+            {
+                if (Settings.Pinned) popup.HidePanel();
+                return;
+            }
             if ((DateTime.Now - popup.LastHidden).TotalMilliseconds < 300) return;
             ShowPanel();
+        }
+
+        void BuildTrayMenu(ToolStripItemCollection items)
+        {
+            items.Clear();
+            int n = 0;
+            foreach (var d in last)      // 直接列出各设备的电量，点击可查看详情
+            {
+                if (!d.HasBattery || n++ == 8) continue;
+                var id = d.Id;
+                var item = new ToolStripMenuItem(d.Name.Replace("&", "&&"), null, delegate { popup.ShowPanel(last.Find(x => x.Id == id), false); });
+                item.ShortcutKeyDisplayString = d.Level + "%" + (d.Charging ? " 充电中" : "");
+                items.Add(item);
+            }
+            if (items.Count > 0) items.Add(new ToolStripSeparator());
+            items.Add("打开面板", null, delegate { ShowPanel(); });
+            items.Add("立即刷新", null, delegate { Refresh(); });
+            items.Add("重新获取设备", null, delegate { Refresh(true); });
+            items.Add(new ToolStripSeparator());
+            AddSettings(items);
+        }
+
+        void AddSettings(ToolStripItemCollection items)
+        {
+            var low = new ToolStripMenuItem("低电量提醒");
+            foreach (var v in Settings.LowChoices)
+            {
+                int level = v;
+                AddCheck(low.DropDownItems, "剩余 " + level + "% 时", Settings.NotifyLow && Theme.LowThreshold == level, delegate
+                {
+                    Settings.NotifyLow = true;
+                    Theme.LowThreshold = level;
+                });
+            }
+            low.DropDownItems.Add(new ToolStripSeparator());
+            AddCheck(low.DropDownItems, "不提醒", !Settings.NotifyLow, delegate { Settings.NotifyLow = false; });
+            items.Add(low);
+            AddCheck(items, "充满时提醒", Settings.NotifyFull, delegate { Settings.NotifyFull = !Settings.NotifyFull; });
+            AddCheck(items, "托盘图标显示数字", Settings.TrayNumber, delegate { Settings.TrayNumber = !Settings.TrayNumber; });
+            var auto = new ToolStripMenuItem("开机自启动", null, delegate { ToggleAutoStart(); });
+            auto.Checked = IsAutoStart();
+            items.Add(auto);
+            items.Add(new ToolStripSeparator());
+            items.Add("退出", null, delegate { ExitThread(); });
+        }
+
+        void AddCheck(ToolStripItemCollection items, string text, bool on, Action change)
+        {
+            var item = new ToolStripMenuItem(text, null, delegate
+            {
+                change();
+                Settings.Save();
+                Aliases.Apply(last);     // 低电量的界线可能变了，重新排序
+                popup.Relayout();
+                UpdateTray();
+            });
+            item.Checked = on;
+            items.Add(item);
         }
 
         void ShowPanel()
@@ -196,10 +274,13 @@ namespace BatteryLevel
             HiddenDevices.Filter(list);
             Aliases.Apply(list);
             last = list;
+            History.Record(list, History.Unix(DateTime.Now));
             popup.SetDevices(list);
             UpdateTray();
             CheckLowBattery();
             if (showOnFirst) { showOnFirst = false; popup.ShowPanel(); }
+            else if (first && Settings.Pinned) popup.ShowPanel(null, true);     // 上次固定了面板，开机后放回原处
+            first = false;
             if (pending) { pending = false; Refresh(); }
             else if (!popup.Visible) Memory.Trim();
         }
@@ -213,7 +294,7 @@ namespace BatteryLevel
                 if (!d.HasBattery) continue;   // 读不到电量的设备不参与托盘图标与提示
                 if (min < 0 || d.Level < min) min = d.Level;
                 var line = d.Name + " " + d.Level + "%";
-                if (sb.Length + line.Length + 1 > 63) break;   // NotifyIcon.Text 上限 63 字符
+                if (sb.Length + line.Length + 1 > 63) continue;   // NotifyIcon.Text 上限 63 字符
                 if (sb.Length > 0) sb.Append('\n');
                 sb.Append(line);
             }
@@ -224,7 +305,7 @@ namespace BatteryLevel
         void SetTrayIcon(int level)
         {
             var old = currentIcon;
-            currentIcon = IconFactory.CreateTrayIcon(level, SystemInformation.SmallIconSize.Width);
+            currentIcon = IconFactory.CreateTrayIcon(level, SystemInformation.SmallIconSize.Width, Settings.TrayNumber);
             tray.Icon = currentIcon;
             if (old != null) old.Dispose();
         }
@@ -233,14 +314,27 @@ namespace BatteryLevel
         {
             foreach (var d in last)
             {
-                if (d.IsSystem || d.Charging || !d.HasBattery) continue;   // 本机电池由系统自行提醒；充电中不提醒
-                if (d.Level <= Theme.LowThreshold)
+                if (d.IsSystem || !d.HasBattery || d.StaleLevel) continue;   // 本机电池由系统自行提醒
+                int before;
+                if (!lastLevel.TryGetValue(d.Id, out before)) before = d.Level;
+                lastLevel[d.Id] = d.Level;
+                if (d.Charging)
                 {
-                    if (lowNotified.Add(d.Id))
-                        tray.ShowBalloonTip(5000, "电量低", d.Name + " 剩余 " + d.Level + "%，请及时充电", ToolTipIcon.Warning);
+                    if (Settings.NotifyFull && before < 100 && d.Level >= 100) Notify(d, "已充满", d.Name + " 充到 100% 了，可以拔线", ToolTipIcon.Info);
+                }
+                else if (d.IsLow)
+                {
+                    if (lowNotified.Add(d.Id) && Settings.NotifyLow)
+                        Notify(d, "该充电了", d.Name + " 还剩 " + d.Level + "%", ToolTipIcon.Warning);
                 }
                 else if (d.Level > Theme.LowThreshold + 5) lowNotified.Remove(d.Id);
             }
+        }
+
+        void Notify(DeviceBattery d, string title, string text, ToolTipIcon icon)
+        {
+            balloonId = d.Id;
+            tray.ShowBalloonTip(5000, title, text, icon);
         }
 
         void OnPreferenceChanged(object s, UserPreferenceChangedEventArgs e)
@@ -258,6 +352,11 @@ namespace BatteryLevel
         void OnPowerChanged(object s, PowerModeChangedEventArgs e)
         {
             popup.BeginInvoke(new Action(delegate { debounce.Stop(); debounce.Start(); }));
+        }
+
+        void OnSessionEnding(object s, SessionEndingEventArgs e)
+        {
+            popup.BeginInvoke(new Action(delegate { History.Save(History.Unix(DateTime.Now)); }));
         }
 
         static bool IsAutoStart()
@@ -281,13 +380,14 @@ namespace BatteryLevel
                 }
             }
             catch (Exception ex) { MessageBox.Show("设置开机自启动失败：" + ex.Message, "设备电量"); }
-            autoStartItem.Checked = IsAutoStart();
         }
 
         protected override void ExitThreadCore()
         {
             SystemEvents.UserPreferenceChanged -= OnPreferenceChanged;
             SystemEvents.PowerModeChanged -= OnPowerChanged;
+            SystemEvents.SessionEnding -= OnSessionEnding;
+            History.Save(History.Unix(DateTime.Now));
             PassiveHid.Changed -= OnPassiveChanged;
             Vendors.RetryDue -= OnPassiveChanged;
             timer.Stop();

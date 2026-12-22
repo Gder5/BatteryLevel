@@ -19,6 +19,8 @@ namespace BatteryLevel
         public bool Charging;
         public bool StaleLevel;    // 充电期间读不到实时电量，Level 是充电前的读数
         public bool IsSystem;      // 本机电池
+        /// <summary>需要充电。本机电池由系统自行提醒，不计入。</summary>
+        public bool IsLow { get { return HasBattery && !IsSystem && !Charging && Level <= Theme.LowThreshold; } }
         public string Connection;  // 蓝牙 / 2.4G 接收器 / USB / 有线
     }
 

@@ -11,33 +11,39 @@ namespace BatteryLevel
     public sealed class Theme
     {
         public bool Dark;
-        public Color Background, Card, CardBorder, Text, SubText, Track, Hover, WindowBorder;
+        public Color Background, Card, CardBorder, CardHover, Terminal, Text, SubText, LowText, GoodText, Accent, Hover, WindowBorder;
 
         public static readonly Color Good = Color.FromArgb(0x1F, 0xA8, 0x6B);
         public static readonly Color Mid = Color.FromArgb(0xE3, 0x9B, 0x0B);
         public static readonly Color Low = Color.FromArgb(0xE5, 0x48, 0x4D);
-        public const int LowThreshold = 20;
-        public const int MidThreshold = 50;
+        public static int LowThreshold = 20;      // 可在设置里修改
+        const int MidMargin = 15;                 // 比提醒线高出不多时用黄色，表示快要充电了
 
         public static Color LevelColor(int level)
         {
             if (level <= LowThreshold) return Low;
-            if (level <= MidThreshold) return Mid;
+            if (level <= LowThreshold + MidMargin) return Mid;
             return Good;
         }
 
-        public static Theme Current()
+        public static Theme Current() { return Create(!ReadLight("AppsUseLightTheme")); }
+
+        public static Theme Create(bool dark)
         {
             var t = new Theme();
-            t.Dark = !ReadLight("AppsUseLightTheme");
+            t.Dark = dark;
             if (t.Dark)
             {
                 t.Background = Color.FromArgb(0x1F, 0x1F, 0x22);
                 t.Card = Color.FromArgb(0x2B, 0x2B, 0x2F);
                 t.CardBorder = Color.FromArgb(0x36, 0x36, 0x3B);
                 t.Text = Color.FromArgb(0xF2, 0xF2, 0xF4);
-                t.SubText = Color.FromArgb(0x9C, 0x9C, 0xA4);
-                t.Track = Color.FromArgb(0x3A, 0x3A, 0x40);
+                t.SubText = Color.FromArgb(0xA8, 0xA8, 0xB0);
+                t.CardHover = Color.FromArgb(0x31, 0x31, 0x36);
+                t.Terminal = Color.FromArgb(0x55, 0x55, 0x5D);
+                t.LowText = Color.FromArgb(0xFF, 0x8A, 0x8A);
+                t.GoodText = Color.FromArgb(0x5F, 0xDD, 0xA2);
+                t.Accent = Color.FromArgb(0x7A, 0xB0, 0xFF);
                 t.Hover = Color.FromArgb(0x33, 0x33, 0x38);
                 t.WindowBorder = Color.FromArgb(0x3A, 0x3A, 0x40);
             }
@@ -47,8 +53,12 @@ namespace BatteryLevel
                 t.Card = Color.White;
                 t.CardBorder = Color.FromArgb(0xE6, 0xE7, 0xEB);
                 t.Text = Color.FromArgb(0x1B, 0x1D, 0x22);
-                t.SubText = Color.FromArgb(0x6E, 0x72, 0x7A);
-                t.Track = Color.FromArgb(0xEC, 0xED, 0xF0);
+                t.SubText = Color.FromArgb(0x5F, 0x63, 0x6B);
+                t.CardHover = Color.FromArgb(0xFA, 0xFB, 0xFC);
+                t.Terminal = Color.FromArgb(0xC4, 0xC7, 0xCE);
+                t.LowText = Color.FromArgb(0xC0, 0x2A, 0x30);
+                t.GoodText = Color.FromArgb(0x12, 0x80, 0x50);
+                t.Accent = Color.FromArgb(0x25, 0x63, 0xEB);
                 t.Hover = Color.FromArgb(0xE6, 0xE8, 0xEC);
                 t.WindowBorder = Color.FromArgb(0xD9, 0xDB, 0xE0);
             }
@@ -98,11 +108,11 @@ namespace BatteryLevel
         static extern bool DestroyIcon(IntPtr hIcon);
 
         /// <summary>托盘图标：横向电池，填充长度与颜色反映最低电量。level &lt; 0 表示没有设备。</summary>
-        public static Icon CreateTrayIcon(int level, int size)
+        public static Icon CreateTrayIcon(int level, int size, bool number)
         {
             bool lightTaskbar = Theme.TaskbarIsLight();
             Color fg = lightTaskbar ? Color.FromArgb(0x1B, 0x1D, 0x22) : Color.White;
-            using (var bmp = DrawBattery(level, size, fg))
+            using (var bmp = number && level >= 0 ? DrawNumber(level, size, fg) : DrawBattery(level, size, fg))
             {
                 IntPtr h = bmp.GetHicon();
                 var tmp = Icon.FromHandle(h);
@@ -111,6 +121,34 @@ namespace BatteryLevel
                 DestroyIcon(h);
                 return icon;
             }
+        }
+
+        /// <summary>托盘图标的数字样式：电量低时为红色，否则跟随任务栏的前景色。</summary>
+        public static Bitmap DrawNumber(int level, int size, Color fg)
+        {
+            var bmp = new Bitmap(size, size, PixelFormat.Format32bppArgb);
+            var text = level.ToString();
+            using (var g = Graphics.FromImage(bmp))
+            using (var path = new GraphicsPath())
+            using (var family = new FontFamily("Segoe UI"))
+            using (var brush = new SolidBrush(level <= Theme.LowThreshold ? Theme.Low : fg))
+            {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                // 用轮廓缩放到恰好填满图标：两位数在 16 像素下才足够清楚，三位数会自动变窄
+                path.AddString(text, family, (int)FontStyle.Bold, 100, PointF.Empty, StringFormat.GenericTypographic);
+                var b = path.GetBounds();
+                float h = size * 0.75f, sy = h / b.Height, sx = Math.Min(sy, size / b.Width);
+                using (var m = new Matrix())
+                {
+                    m.Translate((size - b.Width * sx) / 2, (size - h) / 2);
+                    m.Scale(sx, sy);
+                    m.Translate(-b.X, -b.Y);
+                    path.Transform(m);
+                }
+                g.FillPath(brush, path);
+            }
+            return bmp;
         }
 
         public static Bitmap DrawBattery(int level, int size, Color outline)
