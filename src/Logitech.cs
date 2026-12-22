@@ -19,10 +19,11 @@ namespace BatteryLevel
         const ushort FeatBatteryStatus = 0x1000;
         const ushort FeatBatteryVoltage = 0x1001;
         const ushort FeatUnifiedBattery = 0x1004;
+        const ushort FeatAdc = 0x1F20;     // 游戏耳机（G533 / G733 / G935 / PRO X 等）只提供电压
 
         sealed class Info
         {
-            public byte Unified, Status, Voltage;
+            public byte Unified, Status, Voltage, Adc;
             public string Name;
             public DeviceKind Kind;
         }
@@ -87,13 +88,13 @@ namespace BatteryLevel
                         {
                             for (byte idx = 1; idx <= 6; idx++)
                             {
-                                var d = Query(port, h.Container, idx, "2.4G 接收器");
+                                var d = Query(port, h.Container, h.Pid, idx, "2.4G 接收器");
                                 if (d != null) output.Add(d);
                             }
                         }
                         else
                         {
-                            var d = Query(port, h.Container, 0xFF, "有线");
+                            var d = Query(port, h.Container, h.Pid, 0xFF, Vendors.In(h.Pid, HeadsetDongles) ? "2.4G 接收器" : "有线");
                             if (d != null) output.Add(d);
                         }
                     }
@@ -102,7 +103,7 @@ namespace BatteryLevel
             }
         }
 
-        static DeviceBattery Query(Port port, Guid container, byte idx, string connection)
+        static DeviceBattery Query(Port port, Guid container, ushort pid, byte idx, string connection)
         {
             string key = container + "|" + idx;
             Info info;
@@ -112,10 +113,10 @@ namespace BatteryLevel
                 if (info == null) return null;     // 空槽位或设备休眠，下次再试
                 cache[key] = info;
             }
-            if (info.Unified == 0 && info.Status == 0 && info.Voltage == 0) return null;
+            if (info.Unified == 0 && info.Status == 0 && info.Voltage == 0 && info.Adc == 0) return null;
 
             int level; bool charging;
-            if (!ReadBattery(port, idx, info, out level, out charging))
+            if (!ReadBattery(port, pid, idx, info, out level, out charging))
             {
                 cache.Remove(key);                 // 设备离线或换绑，下次重新识别
                 return null;
@@ -133,14 +134,18 @@ namespace BatteryLevel
 
         static Info Discover(Port port, byte idx)
         {
-            int unified = GetFeatureIndex(port, idx, FeatUnifiedBattery);
-            if (unified < 0) return null;
+            // 依次查找四种电量特性。没有应答(-1)不等于不支持(0)：此时放弃识别、下次重试，否则会把设备当成没有电池缓存下来
             var info = new Info();
-            info.Unified = (byte)unified;
-            if (unified == 0)
+            foreach (var feature in new[] { FeatUnifiedBattery, FeatBatteryStatus, FeatBatteryVoltage, FeatAdc })
             {
-                info.Status = (byte)Math.Max(0, GetFeatureIndex(port, idx, FeatBatteryStatus));
-                if (info.Status == 0) info.Voltage = (byte)Math.Max(0, GetFeatureIndex(port, idx, FeatBatteryVoltage));
+                int i = GetFeatureIndex(port, idx, feature);
+                if (i < 0) return null;
+                if (i == 0) continue;
+                if (feature == FeatUnifiedBattery) info.Unified = (byte)i;
+                else if (feature == FeatBatteryStatus) info.Status = (byte)i;
+                else if (feature == FeatBatteryVoltage) info.Voltage = (byte)i;
+                else info.Adc = (byte)i;
+                break;
             }
             info.Name = "罗技设备";
             info.Kind = DeviceKind.Other;
@@ -152,7 +157,7 @@ namespace BatteryLevel
                 var t = Request(port, idx, (byte)fn, 2);
                 if (t != null) info.Kind = MapType(t[0]);
             }
-            if (info.Kind == DeviceKind.Other) info.Kind = GuessFromName(info.Name);
+            if (info.Kind == DeviceKind.Other) info.Kind = info.Adc != 0 ? DeviceKind.Headset : GuessFromName(info.Name);
             return info;
         }
 
@@ -177,7 +182,7 @@ namespace BatteryLevel
             return Encoding.UTF8.GetString(bytes.ToArray()).Trim();
         }
 
-        static bool ReadBattery(Port port, byte idx, Info info, out int level, out bool charging)
+        static bool ReadBattery(Port port, ushort pid, byte idx, Info info, out int level, out bool charging)
         {
             level = -1; charging = false;
             if (info.Unified != 0)
@@ -212,7 +217,51 @@ namespace BatteryLevel
                 level = VoltageToPercent(mv);
                 charging = (p[2] & 0x80) != 0;
             }
+            else if (info.Adc != 0)
+            {
+                // ADC_MEASUREMENT.get: [0..1]=毫伏, [2]=状态（1 使用中，3 充电中）；耳机关机时电压为 0
+                var p = Request(port, idx, info.Adc, 0);
+                if (p == null) return false;
+                int mv = (p[0] << 8) | p[1];
+                if (mv < 3000) return false;
+                level = Math.Max(1, Vendors.FromVoltage(mv, HeadsetCurve(pid)));
+                charging = p[2] == 3;
+            }
             return level > 0 && level <= 100;
+        }
+
+        // 无线游戏耳机的接收器：G533、G535、G933、G935、G733（两种）、PRO X、G PRO
+        static readonly ushort[] HeadsetDongles = { 0x0A66, 0x0AC4, 0x0A5B, 0x0A87, 0x0AB5, 0x0AFE, 0x0AAA, 0x0ABA, 0x0AA7, 0x0AFB, 0x0AFC };
+
+        // 各型号的放电曲线，取自 HeadsetControl 与 G HUB 的电池模型
+        static readonly int[,] CurveG533 = { { 4200, 100 }, { 3850, 50 }, { 3790, 30 }, { 3750, 20 }, { 3680, 5 }, { 3330, 0 } };
+        static readonly int[,] CurveG535 = { { 4175, 100 }, { 3817, 50 }, { 3766, 30 }, { 3730, 20 }, { 3664, 5 }, { 3310, 0 } };
+        static readonly int[,] CurveG633 = { { 4100, 100 }, { 3950, 80 }, { 3850, 60 }, { 3750, 40 }, { 3650, 20 }, { 3500, 10 }, { 3300, 5 }, { 3150, 0 } };
+        static readonly int[,] CurveG733 =
+        {
+            { 4175, 100 }, { 4127, 95 }, { 4086, 90 }, { 4054, 85 }, { 4001, 80 }, { 3968, 75 }, { 3944, 70 }, { 3914, 65 }, { 3875, 60 }, { 3840, 55 },
+            { 3818, 50 }, { 3800, 45 }, { 3783, 40 }, { 3771, 35 }, { 3759, 30 }, { 3744, 25 }, { 3725, 20 }, { 3695, 15 }, { 3675, 10 }, { 3630, 5 }, { 3341, 0 }
+        };
+        static readonly int[,] CurveProX =
+        {
+            { 4102, 100 }, { 4046, 95 }, { 3993, 90 }, { 3950, 85 }, { 3915, 80 }, { 3877, 75 }, { 3838, 70 }, { 3809, 65 }, { 3789, 60 }, { 3772, 55 },
+            { 3758, 50 }, { 3747, 45 }, { 3736, 40 }, { 3722, 35 }, { 3707, 30 }, { 3687, 25 }, { 3661, 20 }, { 3644, 15 }, { 3548, 10 }, { 3426, 5 }, { 3293, 0 }
+        };
+        static readonly int[,] CurveGPro = { { 4150, 100 }, { 3830, 50 }, { 3780, 30 }, { 3740, 20 }, { 3670, 5 }, { 3320, 0 } };
+        static readonly int[,] CurveOther = { { 4100, 100 }, { 3850, 50 }, { 3780, 30 }, { 3730, 20 }, { 3650, 5 }, { 3300, 0 } };
+
+        internal static int[,] HeadsetCurve(ushort pid)
+        {
+            switch (pid)
+            {
+                case 0x0A66: return CurveG533;
+                case 0x0AC4: return CurveG535;
+                case 0x0A5C: case 0x0A89: case 0x0A5B: case 0x0A87: case 0x0AFE: return CurveG633;
+                case 0x0AB5: return CurveG733;
+                case 0x0AAA: case 0x0ABA: return CurveProX;
+                case 0x0AA7: case 0x0AFB: case 0x0AFC: return CurveGPro;
+                default: return CurveOther;
+            }
         }
 
         static readonly int[,] VoltageCurve =

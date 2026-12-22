@@ -14,6 +14,8 @@ namespace BatteryLevel
         public ushort Vid, Pid;
         public ushort UsagePage, Usage;
         public int InLen, OutLen, FeatLen;
+        public int Interface = -1;                  // USB 接口号（路径中的 mi_XX），单接口设备为 -1
+        public int Collection = -1;                 // 同一接口内的集合序号（colXX），只有一个集合时为 -1
         public Guid Container;                       // 同一个物理设备/接收器的所有集合共享
         public List<Native.HIDP_VALUE_CAPS> InputCaps = new List<Native.HIDP_VALUE_CAPS>();
         public List<Native.HIDP_VALUE_CAPS> FeatureCaps = new List<Native.HIDP_VALUE_CAPS>();
@@ -24,6 +26,8 @@ namespace BatteryLevel
     static class Hid
     {
         static readonly Regex VidPid = new Regex(@"vid_([0-9a-f]{4})&pid_([0-9a-f]{4})", RegexOptions.IgnoreCase);
+
+        static readonly Regex MiCol = new Regex(@"&(mi|col)_?([0-9a-f]{2})", RegexOptions.IgnoreCase);
 
         /// <summary>枚举 USB 上的 HID 集合（蓝牙 HID 路径不含 vid_，自然被排除，由蓝牙读取逻辑负责）。</summary>
         public static List<HidInfo> EnumerateUsb()
@@ -61,6 +65,11 @@ namespace BatteryLevel
                     info.Path = path;
                     info.Vid = Convert.ToUInt16(m.Groups[1].Value, 16);
                     info.Pid = Convert.ToUInt16(m.Groups[2].Value, 16);
+                    foreach (Match mc in MiCol.Matches(path))
+                    {
+                        int n = Convert.ToInt32(mc.Groups[2].Value, 16);
+                        if (mc.Groups[1].Value.Equals("mi", StringComparison.OrdinalIgnoreCase)) info.Interface = n; else info.Collection = n;
+                    }
                     info.Container = Native.GetGuid(set, ref dev, Native.KeyContainer);
                     if (ReadCaps(info)) list.Add(info);
                 }
@@ -213,6 +222,9 @@ namespace BatteryLevel
             readPending = true;
             return true;
         }
+
+        /// <summary>经控制端点读取当前的输入报告。个别接收器要求在写入所用的同一句柄上先读一次。</summary>
+        public bool GetInput(byte[] report) { return Native.HidD_GetInputReport(h, report, report.Length); }
 
         /// <summary>ReadEvent 置位后取出报告。</summary>
         public byte[] EndRead()

@@ -52,9 +52,13 @@ namespace BatteryLevel
                     Console.WriteLine("{0}\t{1}\t{2}\t{3}{4}", d.Name, d.HasBattery ? d.Level + "%" : "-",
                         d.Kind, d.Connection, d.Charging ? "\tcharging" : "");
                 if (argLine.Contains("--hid"))
-                    foreach (var h in Hid.EnumerateUsb())
-                        Console.WriteLine("HID {0:X4}:{1:X4} {2:X4}:{3:X4} in={4} out={5} feat={6} {7}",
-                            h.Vid, h.Pid, h.UsagePage, h.Usage, h.InLen, h.OutLen, h.FeatLen, h.Container);
+                {
+                    var hids = Hid.EnumerateUsb();
+                    foreach (var h in hids)
+                        Console.WriteLine("HID {0:X4}:{1:X4} {2:X4}:{3:X4} in={4} out={5} feat={6} mi={7} col={8} {9} {10}",
+                            h.Vid, h.Pid, h.UsagePage, h.Usage, h.InLen, h.OutLen, h.FeatLen, h.Interface, h.Collection, h.Container,
+                            Vendors.Describe(h, hids) ?? "");
+                }
                 return;
             }
 
@@ -143,6 +147,7 @@ namespace BatteryLevel
             SystemEvents.UserPreferenceChanged += OnPreferenceChanged;
             SystemEvents.PowerModeChanged += OnPowerChanged;
             PassiveHid.Changed += OnPassiveChanged;
+            Vendors.RetryDue += OnPassiveChanged;
 
             Refresh();
         }
@@ -246,7 +251,7 @@ namespace BatteryLevel
 
         void OnPassiveChanged()
         {
-            // 接收器上报了新电量（监听线程），切回界面线程刷新
+            // 接收器上报了新电量（监听线程），或有设备到了重新查询的时间，切回界面线程刷新
             try { popup.BeginInvoke(new Action(delegate { debounce.Stop(); debounce.Start(); })); } catch { }
         }
 
@@ -284,6 +289,7 @@ namespace BatteryLevel
             SystemEvents.UserPreferenceChanged -= OnPreferenceChanged;
             SystemEvents.PowerModeChanged -= OnPowerChanged;
             PassiveHid.Changed -= OnPassiveChanged;
+            Vendors.RetryDue -= OnPassiveChanged;
             timer.Stop();
             tray.Visible = false;
             tray.Dispose();

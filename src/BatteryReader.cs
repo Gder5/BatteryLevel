@@ -17,6 +17,7 @@ namespace BatteryLevel
         public int Level;          // 0-100；-1 表示已发现但读不到电量
         public bool HasBattery { get { return Level >= 0; } }
         public bool Charging;
+        public bool StaleLevel;    // 充电期间读不到实时电量，Level 是充电前的读数
         public bool IsSystem;      // 本机电池
         public string Connection;  // 蓝牙 / 2.4G 接收器 / USB / 有线
     }
@@ -26,8 +27,10 @@ namespace BatteryLevel
     ///  1) 蓝牙 —— Windows 蓝牙栈写入的 DEVPKEY_Bluetooth_Battery（与系统设置同源）；
     ///  2) 罗技 HID++ —— Unifying / Bolt / Lightspeed 接收器及有线设备；
     ///  3) 雷蛇 —— 私有特性报告协议；
-    ///  4) 标准 HID 电量字段 —— 不分品牌；
-    ///  5) 本机电池。
+    ///  4) 其他厂商的私有协议 —— 按 VID/PID 分派，见 Vendors.cs；
+    ///  5) 标准 HID 电量字段 —— 不分品牌；
+    ///  6) 接收器主动上报的电量帧 —— 只读监听；
+    ///  7) Xbox 手柄（XInput）与本机电池。
     /// </summary>
     static class BatteryReader
     {
@@ -58,6 +61,7 @@ namespace BatteryLevel
         {
             Logitech.ClearCache();
             Razer.ClearCache();
+            Vendors.ClearCache();
         }
 
         public static List<DeviceBattery> ReadAll()
@@ -66,9 +70,10 @@ namespace BatteryLevel
             var bt = new Dictionary<Guid, Discovery.BtDevice>();
             List<HidInfo> hids = null;
             try { result.AddRange(ReadBluetooth(bt)); } catch { }
-            try { hids = Hid.EnumerateUsb(); ReadUsbHid(hids, result); } catch { }
+            var merged = new HashSet<Guid>();
+            try { hids = Hid.EnumerateUsb(); ReadUsbHid(hids, result, merged); } catch { }
             // 最后补上读不到电量的鼠标/键盘，至少让用户知道它们已被识别
-            try { Discovery.Read(hids ?? new List<HidInfo>(), bt, result); } catch { }
+            try { Discovery.Read(hids ?? new List<HidInfo>(), bt, result, merged); } catch { }
             result.Sort((a, b) => string.Compare(a.Name, b.Name, StringComparison.CurrentCultureIgnoreCase));
             try
             {
@@ -79,7 +84,8 @@ namespace BatteryLevel
             return result;
         }
 
-        static void ReadUsbHid(List<HidInfo> hids, List<DeviceBattery> output)
+        /// <param name="merged">返回已由厂商协议或被动监听处理的容器。</param>
+        static void ReadUsbHid(List<HidInfo> hids, List<DeviceBattery> output, HashSet<Guid> merged)
         {
             var vendorHandled = new HashSet<Guid>();
             foreach (var h in hids)
@@ -87,8 +93,11 @@ namespace BatteryLevel
 
             try { Logitech.Read(hids, output); } catch { }
             try { Razer.Read(hids, output); } catch { }
+            try { Vendors.Read(hids, output, merged); } catch { }
+            vendorHandled.UnionWith(merged);
             try { StandardHid.Read(hids, output, vendorHandled); } catch { }
-            try { PassiveHid.Read(hids, output, vendorHandled); } catch { }
+            try { PassiveHid.Read(hids, output, vendorHandled, merged); } catch { }
+            try { Gamepads.ReadXInput(output); } catch { }
         }
 
         static DeviceBattery ReadSystemBattery()

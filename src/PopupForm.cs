@@ -610,6 +610,7 @@ namespace BatteryLevel
         public static string KindLabel(DeviceBattery d)
         {
             if (d.Kind == DeviceKind.Laptop) return d.Charging ? "电源已接通" : "使用电池";
+            if (d.Charging && d.StaleLevel && d.HasBattery) return "充电中 · 充电前电量";    // 卡片较窄，优先说明这不是实时电量
             string kind;
             switch (d.Kind)
             {

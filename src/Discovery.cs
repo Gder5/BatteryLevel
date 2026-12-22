@@ -20,13 +20,14 @@ namespace BatteryLevel
         static readonly Guid MouseClass = new Guid("4D36E96F-E325-11CE-BFC1-08002BE10318");
         static readonly Guid KeyboardClass = new Guid("4D36E96B-E325-11CE-BFC1-08002BE10318");
         // 本机容器：笔记本内置键盘、触控板等，不属于外接设备
-        static readonly Guid LocalMachine = new Guid("00000000-0000-0000-FFFF-FFFFFFFFFFFF");
+        public static readonly Guid LocalMachine = new Guid("00000000-0000-0000-FFFF-FFFFFFFFFFFF");
 
         const int FlagMouse = 1, FlagKeyboard = 2;
 
-        public static void Read(List<HidInfo> hids, Dictionary<Guid, BtDevice> bt, List<DeviceBattery> output)
+        /// <param name="handled">已由其他模块处理的容器，包括与数据线合并、因而没有单独列出的接收器。</param>
+        public static void Read(List<HidInfo> hids, Dictionary<Guid, BtDevice> bt, List<DeviceBattery> output, HashSet<Guid> handled)
         {
-            var known = new HashSet<Guid>();
+            var known = new HashSet<Guid>(handled);
             foreach (var d in output)
                 if (d.Container != Guid.Empty) known.Add(d.Container);
 
@@ -94,7 +95,7 @@ namespace BatteryLevel
             finally { Native.SetupDiDestroyDeviceInfoList(set); }
         }
 
-        static bool LooksWireless(string product)
+        public static bool LooksWireless(string product)
         {
             var p = (product ?? "").ToLowerInvariant();
             foreach (var k in new[] { "receiver", "wireless", "dongle", "2.4g", "nano", "unifying", "lightspeed", "hyperspeed", "无线", "接收器" })
@@ -102,7 +103,7 @@ namespace BatteryLevel
             return false;
         }
 
-        static bool IsGeneric(string product)
+        public static bool IsGeneric(string product)
         {
             if (string.IsNullOrEmpty(product)) return true;
             var p = product.ToLowerInvariant();
@@ -110,7 +111,7 @@ namespace BatteryLevel
                 || p.Contains("usb input device") || p == "usb 输入设备";
         }
 
-        static string DefaultName(DeviceKind kind, string connection)
+        public static string DefaultName(DeviceKind kind, string connection)
         {
             string k = kind == DeviceKind.Mouse ? "鼠标" : kind == DeviceKind.Keyboard ? "键盘" : "输入设备";
             if (connection == "2.4G 接收器") return "无线" + k;

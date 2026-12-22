@@ -52,7 +52,7 @@ namespace BatteryLevel
             {
                 if (d.DefaultName == null) d.DefaultName = d.Name;
                 string a;
-                if (!all.TryGetValue(d.Id, out a) && d.Container != Guid.Empty)
+                if (!all.TryGetValue(d.Id, out a) && d.Container != Guid.Empty && !IsShared(d))
                     a = FindByContainer(all, d.Container);
                 d.Name = string.IsNullOrEmpty(a) ? d.DefaultName : a;
             }
@@ -68,13 +68,16 @@ namespace BatteryLevel
         /// 同一物理设备在不同阶段可能由不同模块识别（例如接收器上报电量前先被“自动发现”列出），
         /// ID 前缀不同但容器 ID 相同，因此按容器 ID 找回别名。
         /// </summary>
-        static string FindByContainer(Dictionary<string, string> all, Guid container)
+        internal static string FindByContainer(Dictionary<string, string> all, Guid container)
         {
             var suffix = ":" + container;
             foreach (var kv in all)
                 if (kv.Key.EndsWith(suffix, StringComparison.OrdinalIgnoreCase)) return kv.Value;
             return null;
         }
+
+        /// <summary>设备与别的设备共用一个接收器（容器相同），容器 ID 不能代表它自己。</summary>
+        internal static bool IsShared(DeviceBattery d) { return d.Id.StartsWith("vd:") && d.Id.IndexOf('|') > 0; }
 
         internal static Dictionary<string, string> ReadAll()
         {
@@ -109,11 +112,11 @@ namespace BatteryLevel
 
         /// <summary>
         /// 按物理设备（容器 ID）记录，这样同一设备换了识别方式（如先被自动发现、后上报电量）也仍保持隐藏。
-        /// 罗技接收器下可挂多台设备、共享同一容器，因此按单台设备 ID 记录。
+        /// 罗技等接收器下可挂多台设备、共享同一容器，因此按单台设备 ID 记录。
         /// </summary>
-        static string KeyOf(DeviceBattery d)
+        internal static string KeyOf(DeviceBattery d)
         {
-            if (d.Id.StartsWith("lg:") || d.Container == Guid.Empty) return d.Id;
+            if (d.Id.StartsWith("lg:") || Aliases.IsShared(d) || d.Container == Guid.Empty) return d.Id;
             return "c:" + d.Container;
         }
 
